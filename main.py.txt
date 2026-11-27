@@ -1,0 +1,119 @@
+
+
+% --- 1. SİSTEM TANIMI 
+num = [1];         
+den = [1, 2, 1];   
+sys = tf(num, den);
+[A, B, C, D] = tf2ss(num, den);
+
+% --- 2. KONTROLCÜ PARAMETRELERİ (Mevcut Değerler) ---
+Kp = 100; Ki = 3; Kd = 1.5; N = 100;
+C_pid = pid(Kp, Ki, Kd, 1/N);
+sys_pid_kapali = feedback(C_pid * sys, 1);
+
+Q = C'*C * 100; % Adil karşılaştırma için agresif Q
+R = 1;
+% Toolbox olmadan Care çözümü ve LQR kazanç hesabı
+H = [A, -B*(1/R)*B'; -Q, -A'];
+[V, D_eig] = eig(H);
+stable_indices = find(real(diag(D_eig)) < 0);
+V_stable = V(:, stable_indices);
+P_mat = real(V_stable(3:4, :) / V_stable(1:2, :));
+K = (1/R) * B' * P_mat;
+
+sys_lqr = ss(A - B*K, B, C, D);
+K_forward = 1 / dcgain(sys_lqr); 
+sys_lqr_final = sys_lqr * K_forward;
+
+% --- 3. SİMÜLASYON ---
+t = 0:0.01:4; 
+% Pan (15 Derece)
+[y_pid_pan, ~] = step(15 * sys_pid_kapali, t);
+[y_lqr_pan, ~] = step(15 * sys_lqr_final, t);
+% Tilt (30 Derece)
+[y_pid_tilt, ~] = step(30 * sys_pid_kapali, t);
+[y_lqr_tilt, ~] = step(30 * sys_lqr_final, t);
+
+% --- 4. PERFORMANS ANALİZİ (stepinfo) ---
+info_pid = stepinfo(sys_pid_kapali);
+info_lqr = stepinfo(sys_lqr_final);
+
+% --- 5. GRAFİK OLUŞTURMA VE GÖRSEL ETİKETLEME ---
+fig = figure('Name', 'Pan-Tilt Analizi: PID vs LQR', 'Position', [100, 100, 1000, 800]);
+
+% --- SUBPLOT 1: PAN (15°) ---
+ax1 = subplot(2,1,1);
+plot(t, y_pid_pan, 'r', 'LineWidth', 2); hold on;
+plot(t, y_lqr_pan, 'b', 'LineWidth', 2);
+yline(15, 'k--', 'Hedef 15°', 'LineWidth', 1.5);
+
+% Kapsamlı Veri Kutusu (Annotation)
+annotation('textbox', [.65, .8, .3, .1], 'String', ...
+    sprintf('Pan PID: Aşım %%%.1f, ts=%.1fs\nPan LQR: Aşım %%%.1f, ts=%.1fs', ...
+    info_pid.Overshoot, info_pid.SettlingTime, info_lqr.Overshoot, info_lqr.SettlingTime), ...
+    'EdgeColor', 'k', 'BackgroundColor', 'w', 'FontSize', 10);
+
+% Görsel Etiketler (Oklu Çizgiler)
+% 1. PID Pik ve Aşım (tp_pid, Peak_pid)
+[yp_pid, idx_p_pid] = max(y_pid_pan); tp_pid = t(idx_p_pid);
+text(tp_pid, yp_pid, sprintf('↑\n%%%.1f Aşım (PID)', info_pid.Overshoot), ...
+    'Color', 'r', 'HorizontalAlignment', 'center', 'FontSize', 9);
+
+% 2. PID Oturma Zamanı (ts_pid)
+ts_pid = info_pid.SettlingTime;
+y_at_ts_pid = 15; % Tam oturma noktası (basitleştirme)
+plot([0 ts_pid], [y_at_ts_pid y_at_ts_pid], 'r:', 'LineWidth', 1.2);
+text(ts_pid/2, y_at_ts_pid, sprintf('← ts=%.1fs (PID) →', ts_pid), ...
+    'Color', 'r', 'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', 'FontSize', 9);
+% t=0'dan ts'ye yatay oklu çizgi
+plot([0 ts_pid], [1 1], 'r-', 'LineWidth', 1);
+text(ts_pid, 1, '→ ts', 'Color', 'r', 'VerticalAlignment', 'top');
+
+% 3. LQR Pik ve Aşım (Varsa)
+if info_lqr.Overshoot > 0.1
+    [yp_lqr, idx_p_lqr] = max(y_lqr_pan); tp_lqr = t(idx_p_lqr);
+    text(tp_lqr, yp_lqr, sprintf('↑\n%%%.1f Aşım (LQR)', info_lqr.Overshoot), ...
+        'Color', 'b', 'HorizontalAlignment', 'center', 'FontSize', 9);
+end
+
+% 4. LQR Oturma Zamanı (ts_lqr)
+ts_lqr = info_lqr.SettlingTime;
+y_at_ts_lqr = 15;
+plot([0 ts_lqr], [y_at_ts_lqr y_at_ts_lqr], 'b:', 'LineWidth', 1.2);
+text(ts_lqr/2, y_at_ts_lqr, sprintf('← ts=%.1fs (LQR) →', ts_lqr), ...
+    'Color', 'b', 'HorizontalAlignment', 'center', 'VerticalAlignment', 'top', 'FontSize', 9);
+
+% Diğer terimlerin örnek etiketleri (tr, td) - Yükselme zamanı ve gecikme zamanı
+plot([info_pid.RiseTime info_pid.RiseTime], [0 15], 'k--'); text(info_pid.RiseTime, 15, '→ tr', 'VerticalAlignment', 'bottom');
+plot([info_lqr.RiseTime info_lqr.RiseTime], [0 15], 'k--'); text(info_lqr.RiseTime, 15, '→ tr', 'VerticalAlignment', 'bottom');
+
+title('Pan Ekseni Performansı (15°)'); ylabel('Açı (Deg)'); legend('PID', 'LQR', 'Location', 'southeast'); grid on;
+
+% --- SUBPLOT 2: TILT (30°) ---
+ax2 = subplot(2,1,2);
+plot(t, y_pid_tilt, 'r', 'LineWidth', 2); hold on;
+plot(t, y_lqr_tilt, 'b', 'LineWidth', 2);
+yline(30, 'k--', 'Hedef 30°', 'LineWidth', 1.5);
+
+% Kapsamlı Veri Kutusu (Annotation)
+annotation('textbox', [.65, .35, .3, .1], 'String', ...
+    sprintf('Tilt PID: Aşım %%%.1f, ts=%.1fs\nTilt LQR: Aşım %%%.1f, ts=%.1fs', ...
+    info_pid.Overshoot, info_pid.SettlingTime, info_lqr.Overshoot, info_lqr.SettlingTime), ...
+    'EdgeColor', 'k', 'BackgroundColor', 'w', 'FontSize', 10);
+
+% Görsel Etiketler (Oklu Çizgiler - Tilt Değerleri)
+[yp_pid_t, idx_p_pid_t] = max(y_pid_tilt); tp_pid_t = t(idx_p_pid_t);
+text(tp_pid_t, yp_pid_t, sprintf('↑\n%%%.1f Aşım (PID)', info_pid.Overshoot), ...
+    'Color', 'r', 'HorizontalAlignment', 'center', 'FontSize', 9);
+
+ts_pid_t = info_pid.SettlingTime;
+plot([0 ts_pid_t], [30 30], 'r:', 'LineWidth', 1.2);
+text(ts_pid_t/2, 30, sprintf('← ts=%.1fs (PID) →', ts_pid_t), ...
+    'Color', 'r', 'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', 'FontSize', 9);
+
+ts_lqr_t = info_lqr.SettlingTime;
+plot([0 ts_lqr_t], [30 30], 'b:', 'LineWidth', 1.2);
+text(ts_lqr_t/2, 30, sprintf('← ts=%.1fs (LQR) →', ts_lqr_t), ...
+    'Color', 'b', 'HorizontalAlignment', 'center', 'VerticalAlignment', 'top', 'FontSize', 9);
+
+title('Tilt Ekseni Performansı (30°)'); xlabel('Zaman (Saniye)'); ylabel('Açı (Deg)'); legend('PID', 'LQR', 'Location', 'southeast'); grid on;
